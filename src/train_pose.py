@@ -152,35 +152,54 @@ def train_preprocess_function_randomized(examples, tokenizer, scaled_max_positio
     model_inputs["labels"] = model_inputs["input_ids"]
 
     return model_inputs
-
-def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
-
-    inputs = examples["text"]
-    raw_model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings*5)
+def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings, suffix_len=20):
+    """
+    修改版 PoSE 预处理：第二部分（suffix）固定使用数据的最后 suffix_len 个 token
+    
+    参数:
+        suffix_len: 后缀长度，默认为20，即使用数据最后20个token作为chunk2
+    """
+    # 直接使用数据集中预先 tokenize 的 input_ids，不重新 tokenize text
+    # 因为 text 字段包含 SentencePiece 的内部表示符号（▁），重新 tokenize 会导致错误
+    if "input_ids" in examples and examples["input_ids"] is not None:
+        # 使用预存的 input_ids
+        raw_input_ids = examples["input_ids"]
+    else:
+        # 降级方案：如果没有 input_ids，才使用 text（但会有问题）
+        inputs = examples["text"]
+        raw_model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings*5)
+        raw_input_ids = raw_model_inputs["input_ids"]
 
     input_ids = []
     position_ids = []
 
-    for ids in raw_model_inputs["input_ids"]:
-
-        len_chunk = min(len(ids), model_max_position_embeddings)
+    for ids in raw_input_ids:
         len_input = len(ids)
-        lt1 = 0
-        rt1 = random.randint(1, (len_chunk+1)//2)
-        rt2 = random.randint(lt1+len_chunk, len_input)
-        lt2 = rt2 - (len_chunk - (rt1-lt1))
-        chunked_ids = ids[lt1:rt1] + ids[lt2:rt2]
-        input_ids.append(chunked_ids)
+        len_chunk = min(len_input, model_max_position_embeddings)
+        
+        chunk1_len = len_chunk - suffix_len
+        
+        if chunk1_len <= 0 or len_input <= suffix_len:
+            chunked_ids = ids[:len_chunk]
+            pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
+            input_ids.append(chunked_ids)
+            position_ids.append(pos_ids)
+        else:
+            chunk1 = ids[:chunk1_len]
+            chunk2 = ids[-suffix_len:]  
+            chunked_ids = chunk1 + chunk2
+            input_ids.append(chunked_ids)
+            
+            pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
+            len_pos_ids = len(pos_ids)
+            
 
-        pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
-        len_pos_ids = len(pos_ids)
-        # lt = random.randint(0, scaled_max_position_embeddings-len_pos_ids)
-        lt = 0 # this revision makes the coverage possiblity more uniform for large relative positions
-        rt = random.randint(lt, scaled_max_position_embeddings-len_pos_ids)
-
-        pos_ids[:rt1-lt1] += lt
-        pos_ids[rt1-lt1:] += rt
-        position_ids.append(pos_ids)
+            lt = 0
+            rt = random.randint(lt, scaled_max_position_embeddings - len_pos_ids)
+            
+            pos_ids[:chunk1_len] += lt
+            pos_ids[chunk1_len:] += rt
+            position_ids.append(pos_ids)
     
     model_inputs = {"input_ids": input_ids, "position_ids": position_ids, "labels": input_ids}
 
@@ -197,12 +216,25 @@ def train_preprocess_function_pi(examples, tokenizer, scaled_max_position_embedd
     return model_inputs
 
 def test_preprocess_function(examples, tokenizer, inference_length):
-
-    inputs = examples["text"]
-    model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=inference_length)
-    position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
-    model_inputs["position_ids"] = position_ids
-    model_inputs["labels"] = model_inputs["input_ids"]
+    """
+    测试/推理预处理函数
+    优先使用预存的 input_ids，避免重新 tokenize text 导致的错误
+    """
+    # 优先使用预存的 input_ids
+    if "input_ids" in examples and examples["input_ids"] is not None:
+        input_ids_list = examples["input_ids"]
+        # 截断到 inference_length
+        input_ids_list = [ids[:inference_length] if len(ids) > inference_length else ids 
+                          for ids in input_ids_list]
+        position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in input_ids_list]
+        model_inputs = {"input_ids": input_ids_list, "position_ids": position_ids, "labels": input_ids_list}
+    else:
+        # 降级方案：使用 text
+        inputs = examples["text"]
+        model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=inference_length)
+        position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
+        model_inputs["position_ids"] = position_ids
+        model_inputs["labels"] = model_inputs["input_ids"]
 
     return model_inputs
 
