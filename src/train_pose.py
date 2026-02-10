@@ -75,6 +75,10 @@ class TrainingArguments(transformers.TrainingArguments):
     )
     rope_scaling_type: Optional[str] = field(default=None)
     rope_scaling_factor: float = field(default=1.0)
+    suffix_length: int = field(
+        default=128,
+        metadata={"help": "Length of the third chunk (suffix) at the end of input."},
+    )
 
 
 def safe_save_model_for_hf_trainer(trainer: transformers.Trainer, output_dir: str):
@@ -153,7 +157,7 @@ def train_preprocess_function_randomized(examples, tokenizer, scaled_max_positio
 
     return model_inputs
 
-def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
+def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings, suffix_length=128):
 
     inputs = examples["text"]
     raw_model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings*5)
@@ -163,23 +167,64 @@ def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embe
 
     for ids in raw_model_inputs["input_ids"]:
 
-        len_chunk = min(len(ids), model_max_position_embeddings)
         len_input = len(ids)
-        lt1 = 0
-        rt1 = random.randint(1, (len_chunk+1)//2)
-        rt2 = random.randint(lt1+len_chunk, len_input)
-        lt2 = rt2 - (len_chunk - (rt1-lt1))
-        chunked_ids = ids[lt1:rt1] + ids[lt2:rt2]
+        # 确保输入长度足够分成三块
+        if len_input < suffix_length + 2:
+            # 如果输入太短，使用原始的双块方法
+            len_chunk = min(len(ids), model_max_position_embeddings)
+            lt1 = 0
+            rt1 = random.randint(1, (len_chunk+1)//2)
+            rt2 = random.randint(lt1+len_chunk, len_input)
+            lt2 = rt2 - (len_chunk - (rt1-lt1))
+            chunked_ids = ids[lt1:rt1] + ids[lt2:rt2]
+            
+            pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
+            len_pos_ids = len(pos_ids)
+            lt = 0
+            rt = random.randint(lt, scaled_max_position_embeddings-len_pos_ids)
+            pos_ids[:rt1-lt1] += lt
+            pos_ids[rt1-lt1:] += rt
+        else:
+            # 三块分割：前两块 + 固定的suffix块
+            # 第三块：固定为最后suffix_length个token
+            chunk3_ids = ids[-suffix_length:]
+            
+            # 前两块可用的总长度
+            available_length = min(len_input - suffix_length, model_max_position_embeddings - suffix_length)
+            
+            # 前两块的分割（与原方法类似）
+            lt1 = 0
+            rt1 = random.randint(1, (available_length+1)//2)
+            
+            # 第二块从剩余部分（除去suffix）中选择
+            remaining_start = rt1
+            remaining_end = len_input - suffix_length
+            rt2 = random.randint(available_length, remaining_end)
+            lt2 = rt2 - (available_length - (rt1-lt1))
+            
+            # 组合三块
+            chunked_ids = ids[lt1:rt1] + ids[lt2:rt2] + chunk3_ids
+            
+            # 位置编码：前两块在前面，第三块在最后
+            pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
+            len_chunk1 = rt1 - lt1
+            len_chunk2 = rt2 - lt2
+            
+            # 前两块的位置编码（与原方法类似）
+            lt = 0
+            rt = random.randint(lt, scaled_max_position_embeddings - suffix_length - len_chunk1 - len_chunk2)
+            
+            pos_ids[:len_chunk1] += lt
+            pos_ids[len_chunk1:len_chunk1+len_chunk2] += rt
+            
+            # 第三块的位置编码：固定在最后suffix_length个位置
+            pos_ids[len_chunk1+len_chunk2:] = torch.arange(
+                scaled_max_position_embeddings - suffix_length, 
+                scaled_max_position_embeddings, 
+                dtype=torch.long
+            )
+        
         input_ids.append(chunked_ids)
-
-        pos_ids = torch.arange(len(chunked_ids), dtype=torch.long)
-        len_pos_ids = len(pos_ids)
-        # lt = random.randint(0, scaled_max_position_embeddings-len_pos_ids)
-        lt = 0 # this revision makes the coverage possiblity more uniform for large relative positions
-        rt = random.randint(lt, scaled_max_position_embeddings-len_pos_ids)
-
-        pos_ids[:rt1-lt1] += lt
-        pos_ids[rt1-lt1:] += rt
         position_ids.append(pos_ids)
     
     model_inputs = {"input_ids": input_ids, "position_ids": position_ids, "labels": input_ids}
@@ -261,7 +306,7 @@ def train():
         remove_columns=raw_train_datasets.column_names,
         load_from_cache_file=True, # not args.overwrite_cache
         desc="Running tokenizer on train dataset",
-        fn_kwargs={"tokenizer": tokenizer, "scaled_max_position_embeddings": scaled_max_position_embeddings, "model_max_position_embeddings": training_args.model_max_position_embeddings}
+        fn_kwargs={"tokenizer": tokenizer, "scaled_max_position_embeddings": scaled_max_position_embeddings, "model_max_position_embeddings": training_args.model_max_position_embeddings, "suffix_length": training_args.suffix_length}
     )
 
 
