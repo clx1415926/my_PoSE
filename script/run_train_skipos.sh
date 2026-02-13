@@ -1,5 +1,5 @@
 #!/bin/bash
-# PoSE + PI 训练脚本: 4k -> 64k
+# PoSE + PI 训练脚本: 4k-> 64k
 # 用法: bash run_train_skipos.sh
 
 # 配置参数
