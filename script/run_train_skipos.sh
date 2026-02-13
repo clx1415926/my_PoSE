@@ -11,17 +11,17 @@ prefix=/root/paddlejob/workspace/env_run
 # debug_mode="-m debugpy --listen 127.0.0.1:6679 --wait-for-client"
 # python -m torch.distributed.run --nproc_per_node=1 ${debug_mode} src/train_pose.py \
 deepspeed src/train_pose.py \
-    --model_name_or_path ${prefix}/Llama-2-7b-hf \
-    --train_data_path ${prefix}/slim/pose_format/slim_4k_train.jsonl \
-    --valid_data_path ${prefix}/slim/pose_format/slim_4k_val.jsonl \
-    --test_data_path ${prefix}/slim/pose_format/slim_4k_test.jsonl \
-    --output_dir ${prefix}/ckpts/pose_pi_4k-64k/exp1 \
+    --model_name_or_path ${prefix}/Meta-Llama-3-8B \
+    --train_data_path ${prefix}/train.jsonl \
+    --valid_data_path ${prefix}/val.jsonl \
+    --test_data_path ${prefix}/test.jsonl \
+    --output_dir ${prefix}/ckpts/pose_pi_4k-64k/exp1-2 \
     --num_train_epochs 1 \
-    --model_max_position_embeddings 4096 \
+    --model_max_position_embeddings 8192 \
     --rope_scaling_type ${rope_type} \
     --rope_scaling_factor ${factor} \
     --inference_length 65536 \
-    --per_device_train_batch_size 28 \
+    --per_device_train_batch_size 1 \
     --per_device_eval_batch_size 1 \
     --gradient_accumulation_steps 1 \
     --do_train True \

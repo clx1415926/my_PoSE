@@ -393,27 +393,47 @@ class LlamaAttention(nn.Module):
         self._init_rope()
 
     def _init_rope(self):
+        # 获取 rope_theta (base)，支持 Llama3 的 500000
+        rope_theta = getattr(self.config, "rope_theta", 10000.0)
+        
         if self.config.rope_scaling is None:
-            self.rotary_emb = LlamaRotaryEmbedding(self.head_dim, max_position_embeddings=self.max_position_embeddings)
+            self.rotary_emb = LlamaRotaryEmbedding(
+                self.head_dim, 
+                max_position_embeddings=self.max_position_embeddings,
+                base=rope_theta
+            )
         else:
             scaling_type = self.config.rope_scaling["type"]
             scaling_factor = self.config.rope_scaling["factor"]
             if scaling_type == "linear":
                 self.rotary_emb = LlamaLinearScalingRotaryEmbedding(
-                    self.head_dim, max_position_embeddings=self.max_position_embeddings, scaling_factor=scaling_factor
+                    self.head_dim, 
+                    max_position_embeddings=self.max_position_embeddings, 
+                    scaling_factor=scaling_factor,
+                    base=rope_theta
                 )
             elif scaling_type == "dynamic":
                 self.rotary_emb = LlamaDynamicNTKScalingRotaryEmbedding(
-                    self.head_dim, max_position_embeddings=self.max_position_embeddings, scaling_factor=scaling_factor
+                    self.head_dim, 
+                    max_position_embeddings=self.max_position_embeddings, 
+                    scaling_factor=scaling_factor,
+                    base=rope_theta
                 )
             elif scaling_type == "vanilla_ntk":
                 self.rotary_emb = LlamaVanillaNTKScalingRotaryEmbedding(
-                    self.head_dim, max_position_embeddings=self.max_position_embeddings, scaling_factor=scaling_factor
+                    self.head_dim, 
+                    max_position_embeddings=self.max_position_embeddings, 
+                    scaling_factor=scaling_factor,
+                    base=rope_theta
                 )
             elif scaling_type == "yarn":
                 original_max_position_embeddings = self.config.rope_scaling["original_max_position_embeddings"]
                 self.rotary_emb = LlamaYaRNScaledRotaryEmbedding(
-                    self.head_dim, max_position_embeddings=self.max_position_embeddings, scale=scaling_factor, original_max_position_embeddings=original_max_position_embeddings
+                    self.head_dim, 
+                    max_position_embeddings=self.max_position_embeddings, 
+                    scale=scaling_factor, 
+                    original_max_position_embeddings=original_max_position_embeddings,
+                    base=rope_theta
                 )
             else:
                 raise ValueError(f"Unknown RoPE scaling type {scaling_type}")

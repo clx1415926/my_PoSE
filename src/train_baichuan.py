@@ -140,13 +140,15 @@ class DataCollatorForSupervisedDataset(object):
 
 def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
 
-    inputs = examples["text"]
-    raw_model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings*5)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    raw_input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    raw_input_ids = [ids[:model_max_position_embeddings*5] if len(ids) > model_max_position_embeddings*5 else ids for ids in raw_input_ids]
 
     input_ids = []
     position_ids = []
 
-    for ids in raw_model_inputs["input_ids"]:
+    for ids in raw_input_ids:
 
         len_chunk = min(len(ids), model_max_position_embeddings)
         len_input = len(ids)
@@ -173,8 +175,11 @@ def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embe
 
 def test_preprocess_function(examples, tokenizer, inference_length):
 
-    inputs = examples["text"]
-    model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=inference_length)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    input_ids = [ids[:inference_length] if len(ids) > inference_length else ids for ids in input_ids]
+    model_inputs = {"input_ids": input_ids}
     position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
     model_inputs["position_ids"] = position_ids
     model_inputs["labels"] = model_inputs["input_ids"]

@@ -24,10 +24,11 @@ import torch.distributed
 import transformers
 import deepspeed
 from torch.utils.data import Dataset
-from transformers import Trainer, GPT2ForQuestionAnswering, AutoConfig
+from transformers import Trainer, GPT2ForQuestionAnswering
 from datasets import load_dataset
 
 from my_modeling_llama import LlamaForCausalLM
+from my_configuration_llama import LlamaConfig
 #import utils
 
 IGNORE_INDEX = -100
@@ -67,14 +68,22 @@ class TrainingArguments(transformers.TrainingArguments):
     optim: str = field(default="adamw_torch")
     model_max_position_embeddings: int = field(
         default=2048,
-        metadata={"help": "Maximum position embeddings."},
+        metadata={"help": "Model's original maximum position embeddings (e.g., 2048 for Llama2, 8192 for Llama3)."},
+    )
+    scaled_max_position_embeddings: Optional[int] = field(
+        default=None,
+        metadata={"help": "Scaled maximum position embeddings for PoSE training. If None, will be calculated from model_max_position_embeddings * rope_scaling_factor."},
     )
     inference_length: int = field(
         default=2048,
-        metadata={"help": "Maximum position embeddings."},
+        metadata={"help": "Maximum sequence length for inference/evaluation."},
     )
     rope_scaling_type: Optional[str] = field(default=None)
     rope_scaling_factor: float = field(default=1.0)
+    training_method: str = field(
+        default="pose",
+        metadata={"help": "Training method: 'pose', 'randomized', or 'pi'."},
+    )
 
 
 def safe_save_model_for_hf_trainer(trainer: transformers.Trainer, output_dir: str):
@@ -136,8 +145,11 @@ class DataCollatorForSupervisedDataset(object):
 
 def train_preprocess_function_randomized(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
 
-    inputs = examples["text"]
-    model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    input_ids = [ids[:model_max_position_embeddings] if len(ids) > model_max_position_embeddings else ids for ids in input_ids]
+    model_inputs = {"input_ids": input_ids}
     position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
 
     for pos_ids in position_ids:
@@ -155,13 +167,15 @@ def train_preprocess_function_randomized(examples, tokenizer, scaled_max_positio
 
 def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
 
-    inputs = examples["text"]
-    raw_model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=model_max_position_embeddings*5)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    raw_input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    raw_input_ids = [ids[:model_max_position_embeddings*5] if len(ids) > model_max_position_embeddings*5 else ids for ids in raw_input_ids]
 
     input_ids = []
     position_ids = []
 
-    for ids in raw_model_inputs["input_ids"]:
+    for ids in raw_input_ids:
 
         len_chunk = min(len(ids), model_max_position_embeddings)
         len_input = len(ids)
@@ -188,8 +202,11 @@ def train_preprocess_function_pose(examples, tokenizer, scaled_max_position_embe
 
 def train_preprocess_function_pi(examples, tokenizer, scaled_max_position_embeddings, model_max_position_embeddings):
 
-    inputs = examples["text"]
-    model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=scaled_max_position_embeddings)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    input_ids = [ids[:scaled_max_position_embeddings] if len(ids) > scaled_max_position_embeddings else ids for ids in input_ids]
+    model_inputs = {"input_ids": input_ids}
     position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
     model_inputs["position_ids"] = position_ids
     model_inputs["labels"] = model_inputs["input_ids"]
@@ -198,8 +215,11 @@ def train_preprocess_function_pi(examples, tokenizer, scaled_max_position_embedd
 
 def test_preprocess_function(examples, tokenizer, inference_length):
 
-    inputs = examples["text"]
-    model_inputs = tokenizer(inputs, padding=False, truncation=True, max_length=inference_length)
+    # 直接使用 input_ids，不再从 text 字段进行 tokenization
+    input_ids = examples["input_ids"]
+    # 如果需要截断到最大长度
+    input_ids = [ids[:inference_length] if len(ids) > inference_length else ids for ids in input_ids]
+    model_inputs = {"input_ids": input_ids}
     position_ids = [torch.arange(len(ids), dtype=torch.long) for ids in model_inputs["input_ids"]]
     model_inputs["position_ids"] = position_ids
     model_inputs["labels"] = model_inputs["input_ids"]
@@ -211,9 +231,16 @@ def train():
     parser = transformers.HfArgumentParser((ModelArguments, DataArguments, TrainingArguments))
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
 
-    config = AutoConfig.from_pretrained(model_args.model_name_or_path, cache_dir=training_args.cache_dir)
-    scaled_max_position_embeddings=int(training_args.model_max_position_embeddings * training_args.rope_scaling_factor)
-    config.max_position_embeddings=scaled_max_position_embeddings
+    # 使用自定义的 LlamaConfig 以支持 rope_theta 等参数
+    config = LlamaConfig.from_pretrained(model_args.model_name_or_path, cache_dir=training_args.cache_dir)
+    
+    # 计算 scaled_max_position_embeddings
+    if training_args.scaled_max_position_embeddings is not None:
+        scaled_max_position_embeddings = training_args.scaled_max_position_embeddings
+    else:
+        scaled_max_position_embeddings = int(training_args.model_max_position_embeddings * training_args.rope_scaling_factor)
+    
+    config.max_position_embeddings = scaled_max_position_embeddings
 
     if training_args.rope_scaling_type is not None:
         config.rope_scaling={"type": training_args.rope_scaling_type, "factor": training_args.rope_scaling_factor}
@@ -226,19 +253,26 @@ def train():
         config=config,
     )
 
-    tokenizer = transformers.LlamaTokenizer.from_pretrained(
+    # 使用 AutoTokenizer 以兼容 Llama2 和 Llama3
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
         model_args.model_name_or_path,
         cache_dir=training_args.cache_dir,
         padding_side="right",
         use_fast=True,
+        trust_remote_code=True,
     )
+    
+    # Llama3 已经有 pad_token，Llama2 可能没有
     if tokenizer.pad_token is None:
         smart_tokenizer_and_embedding_resize(
             special_tokens_dict=dict(pad_token=DEFAULT_PAD_TOKEN),
             tokenizer=tokenizer,
             model=model,
         )
-    if "llama" in model_args.model_name_or_path:
+    
+    # 只为 Llama2 添加特殊 token，Llama3 已经有了
+    if "llama" in model_args.model_name_or_path.lower() and tokenizer.vocab_size < 100000:
+        # Llama2 的 vocab_size 是 32000，Llama3 是 128256
         tokenizer.add_special_tokens(
             {
                 "eos_token": DEFAULT_EOS_TOKEN,
@@ -253,14 +287,24 @@ def train():
     if training_args.local_rank > 0: 
         torch.distributed.barrier()
 
+    # 根据 training_method 选择预处理函数
+    if training_args.training_method == "pose":
+        train_preprocess_fn = train_preprocess_function_pose
+    elif training_args.training_method == "randomized":
+        train_preprocess_fn = train_preprocess_function_randomized
+    elif training_args.training_method == "pi":
+        train_preprocess_fn = train_preprocess_function_pi
+    else:
+        raise ValueError(f"Unknown training method: {training_args.training_method}. Must be 'pose', 'randomized', or 'pi'.")
+
     train_dataset = raw_train_datasets.map(
-        train_preprocess_function_pose,
+        train_preprocess_fn,
         batched=True,
         batch_size=3000,
         num_proc=32,
         remove_columns=raw_train_datasets.column_names,
         load_from_cache_file=True, # not args.overwrite_cache
-        desc="Running tokenizer on train dataset",
+        desc=f"Running {training_args.training_method} preprocessing on train dataset",
         fn_kwargs={"tokenizer": tokenizer, "scaled_max_position_embeddings": scaled_max_position_embeddings, "model_max_position_embeddings": training_args.model_max_position_embeddings}
     )
 

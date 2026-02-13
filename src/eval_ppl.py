@@ -169,30 +169,24 @@ def main():
             }
         )
 
-    if "scrolls" in args.dataset_name:
-        args.input_field = "input"
-    elif "pile" in args.dataset_name:
-        args.input_field = "text"
-    elif "proof" in args.dataset_name:
-        args.input_field = "text"
-
+    # 修改：直接使用数据集中的 input_ids，不再从 text 字段进行 tokenization
     input_texts = load_dataset("json", data_files=args.path_to_dataset, split="train")
 
-    def tokenize(example):
-        tokenized = tokenizer(
-            example[args.input_field],
-            add_special_tokens=False,
-            padding=True,
-            truncation=True,
-            max_length=args.max_input_tokens - 1, # leave room for <BOS> token to be added
-            return_attention_mask=True,
-        )
-        example["input_ids"] = tokenized["input_ids"]
-        example["attention_mask"] = tokenized["attention_mask"]
-        example["tokenized_len"] = len(tokenized["input_ids"])
+    def process_input_ids(example):
+        # 直接使用已有的 input_ids
+        input_ids = example["input_ids"]
+        # 如果需要截断到最大长度
+        if len(input_ids) > args.max_input_tokens - 1:
+            input_ids = input_ids[:args.max_input_tokens - 1]
+        # 创建 attention_mask (所有有效 token 都是 1)
+        attention_mask = [1] * len(input_ids)
+        
+        example["input_ids"] = input_ids
+        example["attention_mask"] = attention_mask
+        example["tokenized_len"] = len(input_ids)
         return example
 
-    input_texts = input_texts.map(tokenize,num_proc=2)
+    input_texts = input_texts.map(process_input_ids, num_proc=2)
 
     if args.min_input_tokens:
         input_texts = input_texts.filter(
