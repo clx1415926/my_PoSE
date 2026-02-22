@@ -31,10 +31,11 @@ from my_modeling_llama import LlamaForCausalLM
 #import utils
 
 IGNORE_INDEX = -100
-DEFAULT_PAD_TOKEN = "[PAD]"
-DEFAULT_EOS_TOKEN = "</s>"
-DEFAULT_BOS_TOKEN = "<s>"
-DEFAULT_UNK_TOKEN = "</s>"
+# LLaMA 3 special tokens
+DEFAULT_PAD_TOKEN = "<|end_of_text|>"  # LLaMA 3 uses this as pad token
+DEFAULT_EOS_TOKEN = "<|end_of_text|>"  # LLaMA 3 end token (id: 128001)
+DEFAULT_BOS_TOKEN = "<|begin_of_text|>"  # LLaMA 3 begin token (id: 128000)
+DEFAULT_UNK_TOKEN = "<|end_of_text|>"  # Use end_of_text for unknown
 PROMPT_DICT = {
     "prompt_input": (
         "Below is an instruction that describes a task, paired with an input that provides further context. "
@@ -66,11 +67,11 @@ class TrainingArguments(transformers.TrainingArguments):
     cache_dir: Optional[str] = field(default=None)
     optim: str = field(default="adamw_torch")
     model_max_position_embeddings: int = field(
-        default=2048,
+        default=8192,  # LLaMA 3 default context length is 8192
         metadata={"help": "Maximum position embeddings."},
     )
     inference_length: int = field(
-        default=2048,
+        default=8192,  # LLaMA 3 default inference length is 8192
         metadata={"help": "Maximum position embeddings."},
     )
     rope_scaling_type: Optional[str] = field(default=None)
@@ -258,26 +259,41 @@ def train():
         config=config,
     )
 
-    tokenizer = transformers.LlamaTokenizer.from_pretrained(
+    # LLaMA 3 uses AutoTokenizer (PreTrainedTokenizerFast)
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
         model_args.model_name_or_path,
         cache_dir=training_args.cache_dir,
         padding_side="right",
         use_fast=True,
+        trust_remote_code=True,  # LLaMA 3 may require this
     )
+    # LLaMA 3 tokenizer setup
     if tokenizer.pad_token is None:
-        smart_tokenizer_and_embedding_resize(
-            special_tokens_dict=dict(pad_token=DEFAULT_PAD_TOKEN),
-            tokenizer=tokenizer,
-            model=model,
-        )
-    if "llama" in model_args.model_name_or_path:
-        tokenizer.add_special_tokens(
-            {
-                "eos_token": DEFAULT_EOS_TOKEN,
-                "bos_token": DEFAULT_BOS_TOKEN,
-                "unk_token": DEFAULT_UNK_TOKEN,
-            }
-        )
+        # LLaMA 3 uses <|end_of_text|> as pad token
+        tokenizer.pad_token = DEFAULT_PAD_TOKEN
+        tokenizer.pad_token_id = tokenizer.convert_tokens_to_ids(DEFAULT_PAD_TOKEN)
+        # If pad_token_id is still None, add it as a special token
+        if tokenizer.pad_token_id is None:
+            smart_tokenizer_and_embedding_resize(
+                special_tokens_dict=dict(pad_token=DEFAULT_PAD_TOKEN),
+                tokenizer=tokenizer,
+                model=model,
+            )
+    
+    # LLaMA 3 special tokens are already in the tokenizer, verify them
+    if "llama" in model_args.model_name_or_path.lower():
+        # For LLaMA 3, these tokens should already exist
+        # Only add them if they don't exist (for backward compatibility)
+        special_tokens_to_add = {}
+        if tokenizer.eos_token is None:
+            special_tokens_to_add["eos_token"] = DEFAULT_EOS_TOKEN
+        if tokenizer.bos_token is None:
+            special_tokens_to_add["bos_token"] = DEFAULT_BOS_TOKEN
+        if tokenizer.unk_token is None:
+            special_tokens_to_add["unk_token"] = DEFAULT_UNK_TOKEN
+        
+        if special_tokens_to_add:
+            tokenizer.add_special_tokens(special_tokens_to_add)
 
     raw_train_datasets = load_dataset('json', data_files=data_args.train_data_path, split="train", cache_dir=training_args.cache_dir)
     raw_valid_datasets = load_dataset('json', data_files=data_args.valid_data_path, split="train", cache_dir=training_args.cache_dir)

@@ -5,7 +5,7 @@ prefix=path_to_your_model_and_data
 
 debug_mode="-m debugpy --listen 127.0.0.1:6679 --wait-for-client"
 
-# python -m torch.distributed.run --nproc_per_node=1 ${debug_mode} src/train_gptj.py \
+# python -m torch.distributed.run --nproc_per_node=1 ${debug_mode} src/train_gptj.py\
 deepspeed src/train_gptj.py \
     --model_name_or_path $prefix/model/gpt-j-6B \
     --train_data_path $prefix/data/pile/train/00_long_10w.jsonl \
